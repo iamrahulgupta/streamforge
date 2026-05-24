@@ -208,7 +208,7 @@ func (p *Producer) batchSender() {
 
 // sendBatch sends a batch of messages to the broker
 func (p *Producer) sendBatch(batch []*Message) {
-	for _, msg := range batch {
+	for _ = range batch {
 		result := &ProduceResult{
 			Topic:     p.config.Topic,
 			Partition: p.config.Partition,

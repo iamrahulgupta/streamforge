@@ -219,83 +219,188 @@ The entire StreamForge cluster can be deployed using Docker and Docker Compose. 
 
 ### Prerequisites
 
-- Docker 20.10 or later
-- Docker Compose 1.29 or later
+- Docker Engine 20.10 or later
+- Docker Compose 2.0 or later
+- Minimum 4GB available memory
 
-### Docker Files
+### Getting Started (Fresh Deployment)
 
-**`docker/broker.Dockerfile`**: Multi-stage build for the Rust broker
-- Builds C++ storage backend with CMake
-- Compiles Rust broker with Cargo
-- Creates minimal runtime image with only necessary dependencies
-- Exposes port 9092 for broker protocol, 9101 for metrics
+#### Step 1: Navigate to Docker Directory
+```bash
+cd docker/
+```
 
-**`docker/admin.Dockerfile`**: Alpine-based Go admin tool
-- Compiles Go admin binary
-- Exposes port 8080 for REST API
-- Health checks enabled for container orchestration
+#### Step 2: Clean Up Old Images & Containers (Recommended)
+```bash
+# Stop and remove all containers and volumes
+docker-compose down -v
 
-**`docker/prometheus.yml`**: Prometheus configuration
-- Scrapes metrics from all 3 brokers
-- Admin metrics endpoint
-- 15-second evaluation interval
+# Remove old images
+docker rmi docker-broker-1:latest docker-broker-2:latest docker-broker-3:latest docker-admin:latest 2>/dev/null || true
 
-### Quick Start
+# Prune dangling images
+docker image prune -f
+```
+
+#### Step 3: Build Fresh Docker Images
+```bash
+# Build without cache to ensure fresh builds
+docker-compose build --no-cache
+```
+
+This builds the following fresh images:
+- `docker-broker-1`, `docker-broker-2`, `docker-broker-3` (Rust brokers, ~152MB each)
+- `docker-admin` (Go admin CLI, ~35MB)
+
+#### Step 4: Start the Cluster
+```bash
+docker-compose up -d
+```
+
+#### Step 5: Verify All Services Are Running
+```bash
+docker-compose ps
+```
+
+Expected output shows all containers as "Up" with health checks running.
+
+### Quick Verification
 
 ```bash
-cd docker
+# Check cluster health
+curl http://localhost:8080/health | jq .
 
-# Build and start the entire cluster
-docker-compose up -d
+# List brokers
+curl http://localhost:8080/api/v1/brokers | jq .
 
-# View logs from all services
-docker-compose logs -f
-
-# View specific service logs
-docker-compose logs -f broker-1
-docker-compose logs -f admin
-docker-compose logs -f prometheus
-docker-compose logs -f grafana
-
-# Stop the cluster
-docker-compose down
+# List topics
+curl http://localhost:8080/api/v1/topics | jq .
 ```
 
 ### Accessing Services
 
-After starting with `docker-compose up`:
+| Service | URL | Purpose |
+|---------|-----|---------|
+| **Admin API** | http://localhost:8080 | REST API for cluster management |
+| **Prometheus** | http://localhost:9090 | Metrics collection and querying |
+| **Grafana** | http://localhost:3000 | Metrics visualization dashboard |
 
-- **Admin REST API**: http://localhost:8080
-  - Create topic: `curl -X POST http://localhost:8080/api/v1/topics`
-  - List topics: `curl http://localhost:8080/api/v1/topics`
-  - Health check: `curl http://localhost:8080/health`
+#### Admin REST API Examples
 
-- **Prometheus**: http://localhost:9090
-  - View available metrics: http://localhost:9090/api/v1/label/__name__/values
-  - QueryMetrics: http://localhost:9090/graph
+```bash
+# Health check
+curl http://localhost:8080/health
 
-- **Grafana**: http://localhost:3000
-  - Default credentials: `admin` / `admin123`
-  - Add Prometheus data source: `http://prometheus:9090`
-  - Import dashboards for StreamForge metrics
+# List brokers
+curl http://localhost:8080/api/v1/brokers
 
-### Broker Configuration via Docker Compose
+# List topics
+curl http://localhost:8080/api/v1/topics
 
-Each broker is configurable via environment variables in `docker-compose.yml`:
+# List consumer groups
+curl http://localhost:8080/api/v1/groups
+
+# Create a topic
+curl -X POST http://localhost:8080/api/v1/topics \
+  -H "Content-Type: application/json" \
+  -d '{"name":"my-topic","partitions":3,"replication_factor":2}'
+
+# Produce a message
+curl -X POST http://localhost:8080/api/v1/produce \
+  -H "Content-Type: application/json" \
+  -d '{
+    "topic":"my-topic",
+    "partition":0,
+    "key":"key1",
+    "value":"message1"
+  }'
+
+# Consume messages
+curl -X POST http://localhost:8080/api/v1/consume \
+  -H "Content-Type: application/json" \
+  -d '{
+    "topic":"my-topic",
+    "partition":0,
+    "group_id":"my-group",
+    "from_offset":0,
+    "max_messages":10
+  }'
+```
+
+#### Admin CLI Examples
+
+```bash
+# Create a topic (inside container)
+docker exec streamforge-admin ./streamforge-admin topic create my-topic \
+  --partitions 3 \
+  --replication-factor 2 \
+  --brokers broker-1:9092,broker-2:9092,broker-3:9092
+
+# List topics
+docker exec streamforge-admin ./streamforge-admin topic list \
+  --brokers broker-1:9092,broker-2:9092,broker-3:9092
+```
+
+#### Monitoring
+
+- **Prometheus Targets**: http://localhost:9090/targets
+- **Grafana Login**: admin / admin123
+
+### Viewing Logs
+
+```bash
+# All services
+docker-compose logs -f
+
+# Specific service
+docker-compose logs -f broker-1
+docker-compose logs -f admin
+docker-compose logs -f prometheus
+docker-compose logs -f grafana
+```
+
+### Broker Architecture
+
+| Broker | Port | Metrics | Role |
+|--------|------|---------|------|
+| broker-1 | 9092 | 9101 | Leader |
+| broker-2 | 9093 | 9102 | Follower |
+| broker-3 | 9094 | 9103 | Follower |
+
+Brokers communicate internally via the Docker network as:
+- `broker-1:9092`
+- `broker-2:9092`
+- `broker-3:9092`
+
+### Persistent Storage
+
+Data is persisted in Docker volumes:
+- `broker1_data`, `broker2_data`, `broker3_data`: Message logs
+- `prometheus_data`: Metrics storage
+- `grafana_data`: Dashboards and configuration
+
+Reset data (WARNING: deletes all data):
+```bash
+docker-compose down -v
+```
+
+### Configuration
+
+Each broker's configuration is set via environment variables in `docker-compose.yml`:
 
 ```yaml
 environment:
-  BROKER_ID: 1              # Unique broker ID
+  BROKER_ID: 1              # Unique broker identifier
   LISTEN_ADDR: 0.0.0.0      # Listen on all interfaces
-  PORT: 9092                # Broker protocol port
+  PORT: 9092                # Internal protocol port
   DATA_DIR: /data/streamforge  # Data directory
-  LOG_LEVEL: info           # Log level
+  LOG_LEVEL: info           # Log level (debug, info, warn, error)
   METRICS_PORT: 9101        # Prometheus metrics port
 ```
 
 ### Scaling the Cluster
 
-To add more brokers, extend `docker-compose.yml`:
+To add more brokers, edit `docker-compose.yml` and add a new broker service:
 
 ```yaml
 broker-4:
@@ -305,7 +410,10 @@ broker-4:
   container_name: streamforge-broker-4
   environment:
     BROKER_ID: 4
+    LISTEN_ADDR: 0.0.0.0
     PORT: 9092
+    DATA_DIR: /data/streamforge
+    LOG_LEVEL: info
     METRICS_PORT: 9101
   ports:
     - "9095:9092"
@@ -318,43 +426,50 @@ broker-4:
     - broker-1
 ```
 
-### Persistent Storage
-
-Each broker's data is stored in a Docker volume:
-- `broker1_data`: Data for broker 1
-- `broker2_data`: Data for broker 2
-- `broker3_data`: Data for broker 3
-- `prometheus_data`: Prometheus time-series database
-- `grafana_data`: Grafana dashboards and configuration
-
-To reset data:
-
+Then rebuild and restart:
 ```bash
-# Remove volumes (WARNING: data loss)
+docker-compose up -d --build
+```
+
+### Troubleshooting
+
+**Containers won't start:**
+```bash
+# Check logs
+docker-compose logs broker-1
+
+# Rebuild from scratch
 docker-compose down -v
-
-# Or remove specific volume
-docker volume rm docker_broker1_data
+docker-compose build --no-cache
+docker-compose up -d
 ```
 
-### Monitoring
-
-StreamForge exposes metrics via Prometheus on ports 9101 (brokers):
-
-**Key Metrics:**
-- `broker_messages_produced`: Total messages produced
-- `broker_messages_consumed`: Total messages consumed
-- `broker_bytes_written`: Total bytes written to storage
-- `broker_bytes_read`: Total bytes read from storage
-- `broker_operation_latency_ms`: Operation latency
-- `broker_active_connections`: Active client connections
-
-Access metrics directly from brokers:
+**Cannot connect to cluster:**
 ```bash
-curl http://localhost:9101/metrics    # Broker 1
-curl http://localhost:9102/metrics    # Broker 2
-curl http://localhost:9103/metrics    # Broker 3
+# Verify brokers are listening
+docker exec streamforge-broker-1 netstat -tlnp | grep 9092
+
+# Test connectivity
+docker exec streamforge-admin nc -zv broker-1 9092
 ```
+
+**Reset everything:**
+```bash
+docker-compose down -v
+docker rmi docker-broker-1:latest docker-broker-2:latest docker-broker-3:latest docker-admin:latest 2>/dev/null || true
+docker image prune -f
+docker-compose build --no-cache
+docker-compose up -d
+```
+
+### Docker Compose Files
+
+**`docker-compose.yml`**: Orchestration for 3 brokers + admin + monitoring stack
+**`broker.Dockerfile`**: Multi-stage build for Rust brokers (C++ storage + Rust broker)
+**`admin.Dockerfile`**: Alpine-based Go admin CLI binary
+**`prometheus.yml`**: Prometheus scrape configuration for metrics collection
+
+For detailed Docker setup documentation, see [docker/README.md](docker/README.md).
 
 ## Performance & Benchmarking
 
