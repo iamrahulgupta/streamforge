@@ -5,7 +5,6 @@ import (
 	"fmt"
 )
 
-// Protocol messages
 const (
 	MessageTypeProduced int16 = iota
 	MessageTypeFetch
@@ -14,134 +13,183 @@ const (
 	MessageTypeFetchOffset
 )
 
-// SerializeMessage serializes a message for transmission
+// SerializeMessage serializes a message using the shared six-byte frame header.
 func SerializeMessage(msgType int16, data []byte) ([]byte, error) {
-	// Format: [type:2][length:4][data]
+	if uint64(len(data)) > 0xffffffff {
+		return nil, fmt.Errorf("message body exceeds protocol limit")
+	}
 	result := make([]byte, 6+len(data))
-
-	binary.BigEndian.PutUint16(result[0:2], uint16(msgType))
+	binary.BigEndian.PutUint16(result[:2], uint16(msgType))
 	binary.BigEndian.PutUint32(result[2:6], uint32(len(data)))
 	copy(result[6:], data)
-
 	return result, nil
 }
 
-// DeserializeMessage deserializes a received message
+// DeserializeMessage deserializes a complete framed message.
 func DeserializeMessage(data []byte) (int16, []byte, error) {
 	if len(data) < 6 {
 		return 0, nil, fmt.Errorf("message too short: %d bytes", len(data))
 	}
-
-	msgType := int16(binary.BigEndian.Uint16(data[0:2]))
 	length := binary.BigEndian.Uint32(data[2:6])
-
-	if uint32(len(data)-6) < length {
-		return 0, nil, fmt.Errorf("incomplete message: expected %d bytes, got %d",
+	if uint64(length) != uint64(len(data)-6) {
+		return 0, nil, fmt.Errorf("message length mismatch: expected %d bytes, got %d",
 			length, len(data)-6)
 	}
-
-	return msgType, data[6 : 6+length], nil
+	return int16(binary.BigEndian.Uint16(data[:2])), data[6:], nil
 }
 
-// SerializeProduceRequest serializes a produce request
-func SerializeProduceRequest(topic string, partition int32, key, value []byte) []byte {
-	// Format: [topic_len:2][topic][partition:4][key_len:4][key][value_len:4][value]
+// SerializeProduceRequest encodes one message for the Produce request.
+func SerializeProduceRequest(topic string, partition int32, key, value []byte) ([]byte, error) {
 	buf := make([]byte, 0, 2+len(topic)+4+4+len(key)+4+len(value))
-
-	// Topic
-	buf = append(buf, byte(len(topic)>>8), byte(len(topic)))
-	buf = append(buf, []byte(topic)...)
-
-	// Partition
-	partBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(partBuf, uint32(partition))
-	buf = append(buf, partBuf...)
-
-	// Key
-	keyLenBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(keyLenBuf, uint32(len(key)))
-	buf = append(buf, keyLenBuf...)
-	buf = append(buf, key...)
-
-	// Value
-	valLenBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(valLenBuf, uint32(len(value)))
-	buf = append(buf, valLenBuf...)
-	buf = append(buf, value...)
-
-	return buf
-}
-
-// SerializeFetchRequest serializes a fetch request
-func SerializeFetchRequest(topic string, partition int32, offset int64) []byte {
-	// Format: [topic_len:2][topic][partition:4][offset:8]
-	buf := make([]byte, 0, 2+len(topic)+4+8)
-
-	// Topic
-	buf = append(buf, byte(len(topic)>>8), byte(len(topic)))
-	buf = append(buf, []byte(topic)...)
-
-	// Partition
-	partBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(partBuf, uint32(partition))
-	buf = append(buf, partBuf...)
-
-	// Offset
-	offsetBuf := make([]byte, 8)
-	binary.BigEndian.PutUint64(offsetBuf, uint64(offset))
-	buf = append(buf, offsetBuf...)
-
-	return buf
-}
-
-// DeserializeProduceResponse unpacks a produce response
-func DeserializeProduceResponse(data []byte) (partition int32, offset int64, errCode int16, err error) {
-	if len(data) < 14 {
-		return 0, 0, 0, fmt.Errorf("response too short: %d bytes", len(data))
+	var err error
+	buf, err = appendStringU16(buf, topic)
+	if err != nil {
+		return nil, err
 	}
+	buf = appendInt32(buf, partition)
+	buf, err = appendBytesU32(buf, key)
+	if err != nil {
+		return nil, err
+	}
+	buf, err = appendBytesU32(buf, value)
+	if err != nil {
+		return nil, err
+	}
+	return buf, nil
+}
 
-	partition = int32(binary.BigEndian.Uint32(data[0:4]))
+// SerializeFetchRequest encodes one Fetch request.
+func SerializeFetchRequest(topic string, partition int32, offset int64) ([]byte, error) {
+	buf, err := appendStringU16(nil, topic)
+	if err != nil {
+		return nil, err
+	}
+	buf = appendInt32(buf, partition)
+	buf = appendInt64(buf, offset)
+	return buf, nil
+}
+
+// SerializeCommitOffsetRequest encodes a durable consumer offset commit.
+func SerializeCommitOffsetRequest(groupID, topic string, partition int32, offset int64) ([]byte, error) {
+	buf, err := appendStringU16(nil, groupID)
+	if err != nil {
+		return nil, err
+	}
+	buf, err = appendStringU16(buf, topic)
+	if err != nil {
+		return nil, err
+	}
+	buf = appendInt32(buf, partition)
+	buf = appendInt64(buf, offset)
+	return buf, nil
+}
+
+// SerializeFetchOffsetRequest encodes a consumer offset lookup.
+func SerializeFetchOffsetRequest(groupID, topic string, partition int32) ([]byte, error) {
+	buf, err := appendStringU16(nil, groupID)
+	if err != nil {
+		return nil, err
+	}
+	buf, err = appendStringU16(buf, topic)
+	if err != nil {
+		return nil, err
+	}
+	buf = appendInt32(buf, partition)
+	return buf, nil
+}
+
+// DeserializeProduceResponse unpacks a produce response.
+func DeserializeProduceResponse(data []byte) (partition int32, offset int64, errCode int16, err error) {
+	if len(data) != 14 {
+		return 0, 0, 0, fmt.Errorf("invalid produce response length: %d", len(data))
+	}
+	partition = int32(binary.BigEndian.Uint32(data[:4]))
 	offset = int64(binary.BigEndian.Uint64(data[4:12]))
 	errCode = int16(binary.BigEndian.Uint16(data[12:14]))
-
 	return partition, offset, errCode, nil
 }
 
-// DeserializeFetchResponse unpacks a fetch response
-func DeserializeFetchResponse(data []byte) (key, value []byte, errCode int16, err error) {
-	if len(data) < 10 {
-		return nil, nil, 0, fmt.Errorf("response too short: %d bytes", len(data))
+// DeserializeFetchResponse unpacks one fetched message and its offset.
+func DeserializeFetchResponse(data []byte) (offset int64, found bool, key, value []byte, errCode int16, err error) {
+	if len(data) < 19 {
+		return 0, false, nil, nil, 0, fmt.Errorf("response too short: %d bytes", len(data))
 	}
-
-	keyLen := binary.BigEndian.Uint32(data[0:4])
-	offset := 4
-
-	if offset+int(keyLen) > len(data) {
-		return nil, nil, 0, fmt.Errorf("incomplete key in response")
+	offset = int64(binary.BigEndian.Uint64(data[:8]))
+	found = data[8] == 1
+	if data[8] > 1 {
+		return 0, false, nil, nil, 0, fmt.Errorf("invalid fetch response message flag")
 	}
-
-	key = data[offset : offset+int(keyLen)]
-	offset += int(keyLen)
-
-	if offset+4 > len(data) {
-		return nil, nil, 0, fmt.Errorf("incomplete value length in response")
+	cursor := 9
+	key, cursor, err = readBytesU32(data, cursor)
+	if err != nil {
+		return 0, false, nil, nil, 0, err
 	}
-
-	valLen := binary.BigEndian.Uint32(data[offset : offset+4])
-	offset += 4
-
-	if offset+int(valLen) > len(data) {
-		return nil, nil, 0, fmt.Errorf("incomplete value in response")
+	value, cursor, err = readBytesU32(data, cursor)
+	if err != nil {
+		return 0, false, nil, nil, 0, err
 	}
-
-	value = data[offset : offset+int(valLen)]
-	offset += int(valLen)
-
-	if offset+2 > len(data) {
-		return key, value, 0, fmt.Errorf("incomplete error code in response")
+	if cursor+2 != len(data) {
+		return 0, false, nil, nil, 0, fmt.Errorf("invalid fetch response length")
 	}
+	errCode = int16(binary.BigEndian.Uint16(data[cursor:]))
+	return offset, found, key, value, errCode, nil
+}
 
-	errCode = int16(binary.BigEndian.Uint16(data[offset : offset+2]))
+// DeserializeOffsetResponse decodes the status returned by an offset commit.
+func DeserializeOffsetResponse(data []byte) (int16, error) {
+	if len(data) != 2 {
+		return 0, fmt.Errorf("invalid offset response length: %d", len(data))
+	}
+	return int16(binary.BigEndian.Uint16(data)), nil
+}
 
-	return key, value, errCode, nil
+// DeserializeFetchOffsetResponse decodes a committed offset and its status.
+func DeserializeFetchOffsetResponse(data []byte) (int64, int16, error) {
+	if len(data) != 10 {
+		return 0, 0, fmt.Errorf("invalid fetch-offset response length: %d", len(data))
+	}
+	return int64(binary.BigEndian.Uint64(data[:8])),
+		int16(binary.BigEndian.Uint16(data[8:])), nil
+}
+
+func appendStringU16(buf []byte, value string) ([]byte, error) {
+	if len(value) > 0xffff {
+		return nil, fmt.Errorf("string exceeds protocol limit")
+	}
+	buf = append(buf, byte(len(value)>>8), byte(len(value)))
+	return append(buf, value...), nil
+}
+
+func appendBytesU32(buf, value []byte) ([]byte, error) {
+	if uint64(len(value)) > 0xffffffff {
+		return nil, fmt.Errorf("byte field exceeds protocol limit")
+	}
+	buf = append(buf, byte(len(value)>>24), byte(len(value)>>16),
+		byte(len(value)>>8), byte(len(value)))
+	return append(buf, value...), nil
+}
+
+func appendInt32(buf []byte, value int32) []byte {
+	var encoded [4]byte
+	binary.BigEndian.PutUint32(encoded[:], uint32(value))
+	return append(buf, encoded[:]...)
+}
+
+func appendInt64(buf []byte, value int64) []byte {
+	var encoded [8]byte
+	binary.BigEndian.PutUint64(encoded[:], uint64(value))
+	return append(buf, encoded[:]...)
+}
+
+func readBytesU32(data []byte, cursor int) ([]byte, int, error) {
+	if cursor+4 > len(data) {
+		return nil, cursor, fmt.Errorf("incomplete byte field length")
+	}
+	length := binary.BigEndian.Uint32(data[cursor : cursor+4])
+	cursor += 4
+	if uint64(length) > uint64(len(data)-cursor) {
+		return nil, cursor, fmt.Errorf("incomplete byte field")
+	}
+	end := cursor + int(length)
+	return data[cursor:end], end, nil
 }

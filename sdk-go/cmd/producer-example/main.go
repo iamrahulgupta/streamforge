@@ -21,15 +21,12 @@ func main() {
 	}
 	defer p.Close()
 
-	// Example 1: Async produce (fire and forget)
-	fmt.Println("Producing messages asynchronously...")
+	// Example 1: Produce messages and wait for each acknowledgment.
+	fmt.Println("Producing messages...")
 	for i := 0; i < 5; i++ {
 		msg := &producer.Message{
 			Key:   []byte(fmt.Sprintf("key-%d", i)),
 			Value: []byte(fmt.Sprintf("message-%d", i)),
-			Headers: map[string]string{
-				"source": "example-producer",
-			},
 		}
 
 		_, err := p.Produce(context.Background(), msg)
@@ -57,7 +54,7 @@ func main() {
 		result.Topic, result.Partition, result.Offset)
 
 	// Example 3: Produce multiple messages
-	fmt.Println("\nProducing batch of messages...")
+	fmt.Println("\nProducing more messages...")
 	for i := 0; i < 10; i++ {
 		msg := &producer.Message{
 			Key:   []byte(fmt.Sprintf("batch-key-%d", i)),

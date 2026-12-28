@@ -22,26 +22,25 @@ async fn main() -> Result<()> {
 
     // Load configuration from environment variables
     eprintln!("[STARTUP] Loading configuration from environment variables");
-    
+
     let broker_id: u32 = std::env::var("BROKER_ID")
         .unwrap_or_else(|_| "1".to_string())
-        .parse()
-        .unwrap_or(1);
+        .parse()?;
     eprintln!("[STARTUP] BROKER_ID={}", broker_id);
-    
-    let listen_addr: String = std::env::var("LISTEN_ADDR")
-        .unwrap_or_else(|_| "0.0.0.0".to_string());
+
+    let listen_addr: String =
+        std::env::var("LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0".to_string());
     eprintln!("[STARTUP] LISTEN_ADDR={}", listen_addr);
-    
+
     let port: u16 = std::env::var("PORT")
         .unwrap_or_else(|_| "9092".to_string())
-        .parse()
-        .unwrap_or(9092);
+        .parse()?;
+    let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_string());
     eprintln!("[STARTUP] PORT={}", port);
-    
+
     let addr_str = format!("{}:{}", listen_addr, port);
     eprintln!("[STARTUP] Parsing address: {}", addr_str);
-    
+
     let addr: SocketAddr = match addr_str.parse() {
         Ok(a) => {
             eprintln!("[STARTUP] Address parsed successfully: {}", a);
@@ -59,17 +58,17 @@ async fn main() -> Result<()> {
     // Initialize broker components
     let mut network_mgr = NetworkManager::new(broker_id);
     eprintln!("[STARTUP] NetworkManager created");
-    
+
     // Start network server
     eprintln!("[STARTUP] Starting broker server on {}...", addr);
-    if let Err(e) = network_mgr.server.start(addr).await {
+    if let Err(e) = network_mgr.server.start(addr, &data_dir).await {
         eprintln!("[STARTUP] Failed to start broker server: {}", e);
         return Err(anyhow::anyhow!("Failed to start broker server: {}", e));
     }
-    
+
     eprintln!("[STARTUP] Broker server started successfully");
     info!("Broker {} is running on {}", broker_id, addr);
-    
+
     eprintln!("[STARTUP] Entering main event loop...");
     // Keep the broker running - accept and handle connections
     if let Err(e) = network_mgr.server.run().await {
@@ -80,4 +79,3 @@ async fn main() -> Result<()> {
     eprintln!("[STARTUP] Broker shutting down normally");
     Ok(())
 }
-

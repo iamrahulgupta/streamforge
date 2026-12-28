@@ -50,6 +50,9 @@ public:
     /// @param value_len - Output length of read data
     /// Returns 0 on success, non-zero on error
     int read(const std::string& key, uint8_t** value, size_t* value_len);
+
+    /// Return the next numeric suffix for keys beginning with prefix.
+    int next_offset(const std::string& prefix, uint64_t* next_offset) const;
     
     /// Delete an entry from the log
     int delete_entry(const std::string& key);

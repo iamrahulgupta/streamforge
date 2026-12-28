@@ -31,12 +31,10 @@
 
       <h3>Overview</h3>
 
-      <p>StreamForge uses Protocol Buffers (protobuf) for all binary communication. This provides:</p>
+      <p><strong>Current implementation:</strong> The broker uses framed TCP messages for produce, fetch, and offset operations. The protobuf definitions below describe planned service contracts; they are not currently served by the broker. Metadata requests, cluster replication, and admin RPCs are not implemented.</p>
       <ul>
-        <li>Type safety and schema validation</li>
-        <li>Forward and backward compatibility</li>
-        <li>Efficient binary serialization</li>
-        <li>Language-independent protocol</li>
+        <li>Requests and responses use the same message type</li>
+        <li>Only the implemented request body formats are supported by the Go SDK</li>
       </ul>
 
       <h3>Transport Layer</h3>
@@ -56,11 +54,10 @@
   |                               |</code></pre>
 
       <h4>Message Frame Format</h4>
-      <pre><code>[Message Size: 4 bytes][Message Type: 1 byte][Correlation ID: 4 bytes][Payload: variable]
+      <pre><code>[Message Type: 2-byte big-endian][Body Length: 4-byte big-endian][Body: variable]
 
-Example (hex): 00 00 01 00 | 01 | 00 00 00 00 | [protobuf data]
-               ↑           ↑    ↑             ↑
-         256 bytes     ProduceRequest  Correlation  Message content</code></pre>
+Example (hex): 00 00 | 00 00 00 04 | [four-byte body]
+               type    body length</code></pre>
 
       <h3>Broker Protocol</h3>
 

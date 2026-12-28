@@ -30,25 +30,26 @@
       <h2>Architecture Overview</h2>
 
       <p>StreamForge is a distributed event streaming platform composed of several key components working together:</p>
+      <p><strong>Implementation status:</strong> The current runnable path is a single broker with partition 0, durable file-backed storage, and Go produce/fetch/offset operations. Replication, cluster coordination, gRPC, and the admin APIs described below are design targets, not implemented features.</p>
 
       <h3>System Components</h3>
 
       <div class="feature-grid">
         <div class="feature-card">
           <h4>🦀 Broker (Rust)</h4>
-          <p>Core messaging engine with cluster coordination, replication, and partition management.</p>
+          <p>Single-broker message handling for produce, fetch, and consumer offsets.</p>
         </div>
         <div class="feature-card">
           <h4>💾 Storage (C++)</h4>
-          <p>High-performance log engine with memory-mapped file I/O and segment management.</p>
+          <p>Checksummed file-backed append log with segment recovery and rotation.</p>
         </div>
         <div class="feature-card">
           <h4>📦 SDK (Go)</h4>
-          <p>Client library for producers and consumers with batching and offset management.</p>
+          <p>Client library for acknowledged production, polling, and persisted offsets.</p>
         </div>
         <div class="feature-card">
           <h4>⚙️ Admin (Go)</h4>
-          <p>CLI and REST API for cluster management and monitoring.</p>
+          <p>Admin CLI and REST endpoints are scaffolding and are not yet broker-backed.</p>
         </div>
       </div>
 
@@ -83,16 +84,16 @@
       <h4>Network Protocol</h4>
       <p>Implements inter-broker and client communication.</p>
       <ul>
-        <li><strong>gRPC Server:</strong> Accepts client and broker connections</li>
-        <li><strong>gRPC Client:</strong> Makes connections to other brokers</li>
-        <li><strong>Protocol Buffers:</strong> Type-safe message serialization</li>
-        <li><strong>Connection Pooling:</strong> Reuses connections for performance</li>
+        <li><strong>TCP Server:</strong> Accepts framed requests on a persistent connection</li>
+        <li><strong>Frame:</strong> Two-byte message type followed by a four-byte body length and body</li>
+        <li><strong>Implemented requests:</strong> Produce, fetch, commit offset, and fetch offset</li>
+        <li><strong>Limitations:</strong> Only partition 0 is supported; metadata and inter-broker RPCs are not implemented</li>
       </ul>
 
       <h3>Storage Architecture</h3>
 
       <h4>Log Engine</h4>
-      <p>Main storage component managing the complete message lifecycle.</p>
+      <p>The current storage component persists keyed records; broker messages and committed offsets share the append-only log.</p>
       <pre><code>LogEngine
 ├── Segment Files
 │   ├── Segment 1 (0-999999 offsets)
@@ -108,8 +109,8 @@
       <ul>
         <li><strong>Fixed Size:</strong> Segments rotate when reaching size limit (default 1GB)</li>
         <li><strong>Automatic Rotation:</strong> Old segments can be deleted based on retention</li>
-        <li><strong>Fast Lookups:</strong> Index files enable O(log n) message retrieval</li>
-        <li><strong>Memory-Mapped I/O:</strong> Direct kernel page cache access</li>
+        <li><strong>Fast Lookups:</strong> An in-memory key index is reconstructed during startup</li>
+        <li><strong>Durability:</strong> Writes are synced to disk before successful produce responses</li>
       </ul>
 
       <h4>Storage Layers</h4>
@@ -121,11 +122,11 @@
         ↓
     Segment Files (disk)
         ↓
-    Memory-Mapped Files (mmap)
+    File-backed append log
         ↓
-    Kernel Page Cache
+    Kernel page cache and filesystem
         ↓
-    Physical Storage (SSD/HDD)</code></pre>
+    Physical Storage</code></pre>
 
       <h3>Client SDK Architecture</h3>
 

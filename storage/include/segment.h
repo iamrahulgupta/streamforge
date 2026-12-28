@@ -1,15 +1,13 @@
 #pragma once
 
 #include <string>
-#include <vector>
+#include <fstream>
 #include <memory>
+#include <unordered_map>
 #include <cstdint>
 
 namespace streamforge {
 namespace storage {
-
-/// Forward declaration
-class MmapFile;
 
 /// Entry in a segment
 struct SegmentEntry {
@@ -63,6 +61,9 @@ public:
     
     /// Build index for faster lookups
     int build_index();
+
+    /// Find the largest numeric suffix for keys beginning with prefix.
+    int next_offset(const std::string& prefix, uint64_t* maximum, bool* found) const;
     
     /// Close the segment
     void close();
@@ -70,8 +71,8 @@ public:
 private:
     uint64_t segment_id_;
     std::string path_;
-    std::shared_ptr<MmapFile> mmap_file_;
-    std::vector<IndexEntry> index_;
+    std::fstream file_;
+    std::unordered_map<std::string, IndexEntry> index_;
     uint64_t current_offset_ = 0;
     bool initialized_ = false;
 };

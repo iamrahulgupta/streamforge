@@ -1078,7 +1078,6 @@ dependencies = [
  "prost",
  "prost-build",
  "serde",
- "serde_json",
  "thiserror",
  "tokio",
  "tonic",

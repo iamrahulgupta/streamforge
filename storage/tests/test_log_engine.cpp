@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 namespace fs = std::filesystem;
 using namespace streamforge::storage;
@@ -88,6 +89,78 @@ void test_stats() {
     std::cout << "✓ Engine statistics test passed" << std::endl;
 }
 
+void test_reopen_recovers_entries_and_truncates_partial_tail() {
+    std::cout << "Test: Segment recovery after restart..." << std::endl;
+
+    const std::string test_dir = "/tmp/streamforge_test_recovery";
+    if (fs::exists(test_dir)) {
+        fs::remove_all(test_dir);
+    }
+
+    LogEngineConfig config;
+    config.data_dir = test_dir;
+    {
+        LogEngine engine(config);
+        assert(engine.init() == 0);
+        const std::string key = "persistent";
+        const uint8_t value[] = {7, 8, 9};
+        assert(engine.write(key, value, sizeof(value)) == 0);
+        assert(engine.sync() == 0);
+        engine.shutdown();
+    }
+
+    {
+        std::ofstream tail(test_dir + "/0.log", std::ios::binary | std::ios::app);
+        const char partial[] = {0x53, 0x46, 0x47};
+        tail.write(partial, sizeof(partial));
+    }
+
+    {
+        LogEngine engine(config);
+        assert(engine.init() == 0);
+        uint8_t* restored = nullptr;
+        size_t restored_len = 0;
+        assert(engine.read("persistent", &restored, &restored_len) == 0);
+        const uint8_t expected[] = {7, 8, 9};
+        assert(restored_len == sizeof(expected));
+        assert(std::memcmp(restored, expected, sizeof(expected)) == 0);
+        delete[] restored;
+        assert(fs::file_size(test_dir + "/0.log") == 37);
+        engine.shutdown();
+    }
+    fs::remove_all(test_dir);
+    std::cout << "✓ Segment recovery test passed" << std::endl;
+}
+
+void test_latest_key_value_is_read_across_segments() {
+    std::cout << "Test: Latest key version across segment rotation..." << std::endl;
+    const std::string test_dir = "/tmp/streamforge_test_segment_rotation";
+    if (fs::exists(test_dir)) {
+        fs::remove_all(test_dir);
+    }
+
+    LogEngineConfig config;
+    config.data_dir = test_dir;
+    config.segment_size = 32;
+    LogEngine engine(config);
+    assert(engine.init() == 0);
+
+    const uint8_t first[] = {1};
+    const uint8_t second[] = {2};
+    assert(engine.write("k", first, sizeof(first)) == 0);
+    assert(engine.write("k", second, sizeof(second)) == 0);
+    uint8_t* value = nullptr;
+    size_t value_len = 0;
+    assert(engine.read("k", &value, &value_len) == 0);
+    assert(value_len == sizeof(second));
+    assert(value[0] == second[0]);
+    delete[] value;
+    assert(engine.get_stats().num_segments == 2);
+    engine.shutdown();
+    fs::remove_all(test_dir);
+    std::cout << "✓ Segment rotation test passed" << std::endl;
+}
+
 int main() {
     std::cout << "Running StreamForge Storage Tests" << std::endl;
     std::cout << "=================================" << std::endl;
@@ -96,6 +169,8 @@ int main() {
         test_engine_init();
         test_write_read();
         test_stats();
+        test_reopen_recovers_entries_and_truncates_partial_tail();
+        test_latest_key_value_is_read_across_segments();
         
         std::cout << "\n✓ All tests passed!" << std::endl;
         return 0;

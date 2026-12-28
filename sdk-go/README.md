@@ -2,14 +2,14 @@
 
 A Go client library for StreamForge, a distributed event streaming platform.
 
-## Features
+## Current Implementation
 
-- **High Performance**: Optimized for throughput and latency
-- **Batch Processing**: Automatic message batching for producers
-- **Consumer Groups**: Built-in consumer group support with offset management
-- **Connection Pooling**: Efficient reuse of broker connections
-- **Error Handling**: Robust error handling and recovery
-- **Async/Sync API**: Both asynchronous and synchronous APIs
+The current broker and SDK support durable message production, polling, and
+consumer offset commits over the StreamForge framed TCP protocol. Producer calls
+wait for the broker acknowledgment. The current broker supports explicit
+partitions (and maps automatic partition selection to partition 0); cluster
+replication, consumer-group coordination/rebalancing, and producer batching are
+not implemented yet.
 
 ## Installation
 
@@ -43,10 +43,7 @@ func main() {
 		Value: []byte("hello world"),
 	}
 	
-	// Async produce
-	p.Produce(context.Background(), msg)
-	
-	// Or sync with confirmation
+	// Produce waits for the broker acknowledgment.
 	result, _ := p.ProduceSync(context.Background(), msg)
 	println(result.Offset)
 }
@@ -197,6 +194,17 @@ go test ./...
 go test -v ./producer
 go test -v ./consumer
 ```
+
+The broker-backed persistence test can be run after building the broker and C++
+storage library:
+
+```bash
+STREAMFORGE_BROKER_BIN=../../broker/target/debug/broker go test ./producer -run TestBrokerSDKDurabilityAndOffsetRecovery
+```
+
+Producer `Produce` calls wait for acknowledgment. The current implementation
+does not batch, retry automatically, compress, or transmit custom timestamps or
+headers.
 
 ## Benchmarks
 

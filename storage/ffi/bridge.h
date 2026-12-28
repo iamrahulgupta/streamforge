@@ -41,6 +41,16 @@ int32_t cpp_storage_read(
     size_t* value_len
 );
 
+/// Find the next numeric suffix for keys beginning with prefix.
+int32_t cpp_storage_next_offset(
+    LogEngineHandle handle,
+    const char* prefix,
+    uint64_t* next_offset
+);
+
+/// Free a value buffer returned by cpp_storage_read.
+void cpp_storage_free(uint8_t* value);
+
 /// Sync storage to disk
 /// @param handle - LogEngine handle
 /// @return 0 on success, non-zero on error

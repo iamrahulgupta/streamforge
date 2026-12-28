@@ -1,20 +1,26 @@
 # StreamForge
 
-A high-performance distributed event streaming platform inspired by Apache Kafka, built with Rust for performance and safety. This project serves as a hands-on exploration of distributed systems, covering areas such as consensus, partitioning, fault tolerance, networking, and modern infrastructure tooling.
+A prototype event streaming platform built with Rust, C++, and Go. It is a
+hands-on exploration of distributed systems, storage, networking, and modern
+infrastructure tooling.
 
 ## Overview
 
-StreamForge is a modern, distributed streaming platform designed for real-time event processing at scale. It provides a highly available, fault-tolerant message broker system with strong replication guarantees and consumer offset management.
+The current implementation is a single-broker slice: it accepts framed TCP
+requests, persists messages in checksummed append-only segment files, and
+supports Go producer/consumer operations with persisted consumer offsets.
+Multi-broker replication, partition assignment beyond partition 0, group
+coordination, and the admin API are not implemented.
 
 ## Features
 
-- **Distributed Architecture**: Multi-broker cluster support with automatic failover
-- **High Throughput**: Optimized for millions of messages per second
-- **Fault Tolerance**: Replication with configurable min-in-sync replicas
-- **Consumer Groups**: Support for multiple consumer groups with offset management
-- **Protocol Flexibility**: Extensible network protocol for inter-broker communication
-- **Metrics & Monitoring**: Built-in Prometheus metrics for observability
-- **C++ Storage Integration**: Native FFI bindings for high-performance storage backend
+- **Broker requests**: Framed TCP produce, fetch, and offset operations
+- **Durable storage**: Checksummed append-only records, recovery, and segment rotation
+- **Go SDK**: Acknowledged produce, polling, and persisted consumer offsets
+- **C++ storage integration**: Native FFI bindings used by the Rust broker
+
+The distributed architecture, replication, admin, and performance sections
+below describe intended directions unless explicitly marked as implemented.
 
 ## Project Structure
 
@@ -96,38 +102,31 @@ project-streamforge/
 - **Offset**: Manages consumer group offsets and commits
 
 #### Network (`broker/src/network/`)
-- **Server**: Accepts client and broker connections
-- **Client**: Makes outbound connections to other brokers
-- **Protocol**: Defines broker communication protocol
+- **Server**: Handles framed client produce, fetch, and offset requests
+- **Client**: Inter-broker communication is not implemented
+- **Protocol**: Shared framed TCP protocol used by the broker and Go SDK
 
 #### Storage (`broker/src/storage/`)
 - **FFI Module**: Provides Rust bindings to C++ storage engine for optimal performance
 
 ### Storage Backend (`storage/`)
 
-The C++ storage backend provides high-performance message storage using memory-mapped files and log-structured architecture.
+The C++ storage backend provides a file-backed append-only log with checksummed
+records, an in-memory key index rebuilt at startup, and segment rotation.
 
 #### Components
 
 - **LogEngine**: Main storage engine managing the complete log lifecycle
   - Segment file management
   - Automatic segment rotation when size limits reached
-  - Efficient memory-mapped I/O for high throughput
+  - File-backed append and fsync before acknowledging writes
   
-- **Segment**: Individual segment files containing messages
-  - Fixed-size or dynamic segment files
-  - Built-in indexing for fast message lookups
-  - Configurable compression (optional)
+- **Segment**: Individual segment files containing records
+  - Bounded segment size and rotation
+  - In-memory key index reconstructed from records
+  - Truncated tail recovery and CRC32 validation
   
-- **Index**: Fast lookup index for key-value pairs
-  - In-memory B-tree index for current segment
-  - Persistent index files for historical segments
-  - O(log n) lookup performance
-  
-- **MmapFile**: Memory-mapped file wrapper
-  - Direct memory access for maximum performance
-  - Automatic kernel page cache management
-  - Cross-platform support (Linux, macOS)
+- **Index**: In-memory key-to-record locations, rebuilt by scanning segment files
 
 #### FFI Bridge
 
@@ -146,6 +145,8 @@ The `ffi/` directory contains C bindings that allow the Rust broker to call C++ 
 ### Build Broker
 
 ```bash
+cmake -S storage -B storage/build
+cmake --build storage/build --target streamforge_storage_ffi
 cd broker
 cargo build --release
 ```
@@ -638,7 +639,7 @@ Test coverage:
 - Write and read operations
 - Multiple entries and statistics
 - Segment file management
-- Memory-mapped file operations
+- Checksummed segment recovery and truncated-tail handling
 
 ### Broker Tests (Rust)
 
@@ -684,7 +685,11 @@ StreamForge exposes the following Prometheus metrics:
 
 ## Protocol Definitions (`proto/`)
 
-StreamForge uses Protocol Buffers (protobuf) to define schemas for all inter-broker and client-broker communication. This ensures type safety, forward/backward compatibility, and efficient serialization.
+The `.proto` files describe the planned service schemas; they are not currently
+served by the broker. The implemented client protocol uses
+`[type:2-byte big-endian][body length:4-byte big-endian][body]` frames for
+produce, fetch, commit-offset, and fetch-offset requests. The replication and
+admin protobuf services remain planned.
 
 ### Protocol Files
 

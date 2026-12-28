@@ -9,52 +9,29 @@ import (
 	"github.com/iamrahulgupta/streamforge-go/internal"
 )
 
-// ProducerConfig contains configuration for the Producer
+// ProducerConfig contains configuration for the Producer.
 type ProducerConfig struct {
-	// Broker addresses (e.g., []string{"localhost:9092"})
-	Brokers []string
-
-	// Topic to produce to
-	Topic string
-
-	// Partition to write to (-1 for automatic)
-	Partition int32
-
-	// Maximum number of messages to batch
-	BatchSize int32
-
-	// Maximum time to wait before sending a batch (milliseconds)
-	BatchTimeoutMs int64
-
-	// Compression type: "none", "gzip", "snappy"
-	CompressionType string
-
-	// Number of replicas required to acknowledge
-	RequiredAcks int16
-
-	// Request timeout in milliseconds
+	Brokers          []string
+	Topic            string
+	Partition        int32
+	BatchSize        int32
+	BatchTimeoutMs   int64
+	CompressionType  string
+	RequiredAcks     int16
 	RequestTimeoutMs int64
-
-	// Maximum retry attempts
-	MaxRetries int
+	MaxRetries       int
 }
 
-// DefaultProducerConfig returns a producer config with sensible defaults
+// DefaultProducerConfig returns a producer config with sensible defaults.
 func DefaultProducerConfig(brokers []string, topic string) ProducerConfig {
 	return ProducerConfig{
-		Brokers:         brokers,
-		Topic:           topic,
-		Partition:       -1,
-		BatchSize:       100,
-		BatchTimeoutMs:  1000,
-		CompressionType: "none",
-		RequiredAcks:    1,
-		RequestTimeoutMs: 30000,
-		MaxRetries:      3,
+		Brokers: brokers, Topic: topic, Partition: -1,
+		BatchSize: 100, BatchTimeoutMs: 1000, CompressionType: "none",
+		RequiredAcks: 1, RequestTimeoutMs: 30000, MaxRetries: 3,
 	}
 }
 
-// ProduceResult contains the result of a produce operation
+// ProduceResult contains the result of a produce operation.
 type ProduceResult struct {
 	Topic     string
 	Partition int32
@@ -63,23 +40,15 @@ type ProduceResult struct {
 	Timestamp time.Time
 }
 
-// Producer is a client for producing messages to StreamForge
+// Producer sends messages to StreamForge.
 type Producer struct {
-	config       ProducerConfig
-	connection   *internal.Connection
-	messageChan  chan *Message
-	resultsChan  chan *ProduceResult
-	batchTicker  *time.Ticker
-	ctx          context.Context
-	cancel       context.CancelFunc
-	batch        []*Message
-	batchMutex   sync.Mutex
-	wg           sync.WaitGroup
-	closed       bool
-	closedMutex  sync.Mutex
+	config     ProducerConfig
+	connection *internal.Connection
+	mutex      sync.Mutex
+	closed     bool
 }
 
-// Message represents a message to be produced
+// Message represents a message to be produced.
 type Message struct {
 	Key       []byte
 	Value     []byte
@@ -87,180 +56,118 @@ type Message struct {
 	Headers   map[string]string
 }
 
-// NewProducer creates a new producer with the given configuration
+// NewProducer creates a producer connected to the first configured broker.
 func NewProducer(config ProducerConfig) (*Producer, error) {
 	if len(config.Brokers) == 0 {
 		return nil, fmt.Errorf("at least one broker must be specified")
 	}
-
 	if config.Topic == "" {
 		return nil, fmt.Errorf("topic must be specified")
 	}
-
-	// Connect to first available broker
-	conn, err := internal.NewConnection(config.Brokers[0])
+	if config.Partition > 0 {
+		return nil, fmt.Errorf("only partition 0 and automatic partition selection are supported")
+	}
+	if config.Partition < -1 {
+		return nil, fmt.Errorf("partition must be -1 or 0")
+	}
+	if config.RequiredAcks != 1 {
+		return nil, fmt.Errorf("only RequiredAcks=1 is currently supported")
+	}
+	if config.CompressionType != "" && config.CompressionType != "none" {
+		return nil, fmt.Errorf("message compression is not currently supported")
+	}
+	connection, err := internal.NewConnection(config.Brokers[0])
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to broker: %w", err)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	p := &Producer{
-		config:      config,
-		connection:  conn,
-		messageChan: make(chan *Message, config.BatchSize*2),
-		resultsChan: make(chan *ProduceResult, config.BatchSize*2),
-		batchTicker: time.NewTicker(time.Duration(config.BatchTimeoutMs) * time.Millisecond),
-		ctx:         ctx,
-		cancel:      cancel,
-		batch:       make([]*Message, 0, config.BatchSize),
-	}
-
-	// Start background batch sender
-	p.wg.Add(1)
-	go p.batchSender()
-
-	return p, nil
+	return &Producer{config: config, connection: connection}, nil
 }
 
-// Produce sends a message asynchronously and returns a channel for the result
+// Produce sends a message and waits for the broker's durable acknowledgment.
 func (p *Producer) Produce(ctx context.Context, message *Message) (*ProduceResult, error) {
-	p.closedMutex.Lock()
+	if message == nil {
+		return nil, fmt.Errorf("message must not be nil")
+	}
+	if !message.Timestamp.IsZero() {
+		return nil, fmt.Errorf("custom message timestamps are not currently supported")
+	}
+	if len(message.Headers) != 0 {
+		return nil, fmt.Errorf("message headers are not currently supported")
+	}
+	p.mutex.Lock()
 	if p.closed {
-		p.closedMutex.Unlock()
+		p.mutex.Unlock()
 		return nil, fmt.Errorf("producer is closed")
 	}
-	p.closedMutex.Unlock()
+	p.mutex.Unlock()
 
-	select {
-	case p.messageChan <- message:
-		return nil, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-p.ctx.Done():
-		return nil, fmt.Errorf("producer is closing")
+	requestCtx := ctx
+	cancel := func() {}
+	if p.config.RequestTimeoutMs > 0 {
+		requestCtx, cancel = context.WithTimeout(ctx,
+			time.Duration(p.config.RequestTimeoutMs)*time.Millisecond)
 	}
-}
+	defer cancel()
 
-// ProduceSync sends a message synchronously and waits for the result
-func (p *Producer) ProduceSync(ctx context.Context, message *Message) (*ProduceResult, error) {
-	if _, err := p.Produce(ctx, message); err != nil {
+	body, err := internal.SerializeProduceRequest(
+		p.config.Topic, p.config.Partition, message.Key, message.Value,
+	)
+	if err != nil {
 		return nil, err
 	}
-
-	select {
-	case result := <-p.resultsChan:
-		return result, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-p.ctx.Done():
-		return nil, fmt.Errorf("producer is closing")
+	frame, err := internal.SerializeMessage(internal.MessageTypeProduced, body)
+	if err != nil {
+		return nil, err
 	}
+	responseFrame, err := p.connection.Request(requestCtx, frame)
+	if err != nil {
+		return nil, err
+	}
+	messageType, response, err := internal.DeserializeMessage(responseFrame)
+	if err != nil {
+		return nil, err
+	}
+	if messageType != internal.MessageTypeProduced {
+		return nil, fmt.Errorf("unexpected broker response type %d", messageType)
+	}
+	partition, offset, status, err := internal.DeserializeProduceResponse(response)
+	if err != nil {
+		return nil, err
+	}
+	if status != 0 {
+		return nil, fmt.Errorf("broker rejected produce request (status %d)", status)
+	}
+	timestamp := message.Timestamp
+	if timestamp.IsZero() {
+		timestamp = time.Now()
+	}
+	return &ProduceResult{
+		Topic: p.config.Topic, Partition: partition, Offset: offset, Timestamp: timestamp,
+	}, nil
 }
 
-// batchSender processes messages in batches
-func (p *Producer) batchSender() {
-	defer p.wg.Done()
-
-	for {
-		select {
-		case msg := <-p.messageChan:
-			p.batchMutex.Lock()
-			p.batch = append(p.batch, msg)
-
-			if int32(len(p.batch)) >= p.config.BatchSize {
-				batch := p.batch
-				p.batch = make([]*Message, 0, p.config.BatchSize)
-				p.batchMutex.Unlock()
-
-				p.sendBatch(batch)
-			} else {
-				p.batchMutex.Unlock()
-			}
-
-		case <-p.batchTicker.C:
-			p.batchMutex.Lock()
-			if len(p.batch) > 0 {
-				batch := p.batch
-				p.batch = make([]*Message, 0, p.config.BatchSize)
-				p.batchMutex.Unlock()
-
-				p.sendBatch(batch)
-			} else {
-				p.batchMutex.Unlock()
-			}
-
-		case <-p.ctx.Done():
-			// Flush remaining messages
-			p.batchMutex.Lock()
-			if len(p.batch) > 0 {
-				batch := p.batch
-				p.batch = make([]*Message, 0, p.config.BatchSize)
-				p.batchMutex.Unlock()
-				p.sendBatch(batch)
-			} else {
-				p.batchMutex.Unlock()
-			}
-			return
-		}
-	}
+// ProduceSync sends a message and waits for its broker acknowledgment.
+func (p *Producer) ProduceSync(ctx context.Context, message *Message) (*ProduceResult, error) {
+	return p.Produce(ctx, message)
 }
 
-// sendBatch sends a batch of messages to the broker
-func (p *Producer) sendBatch(batch []*Message) {
-	for _ = range batch {
-		result := &ProduceResult{
-			Topic:     p.config.Topic,
-			Partition: p.config.Partition,
-			Offset:    0, // Will be set by broker
-			Timestamp: time.Now(),
-		}
-
-		// TODO: Send to broker and get actual offset
-		select {
-		case p.resultsChan <- result:
-		case <-p.ctx.Done():
-			return
-		}
-	}
-}
-
-// Close gracefully shuts down the producer
-func (p *Producer) Close() error {
-	p.closedMutex.Lock()
+// Flush is retained for API compatibility; Produce waits for each acknowledgment.
+func (p *Producer) Flush(timeoutMs int64) error {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
 	if p.closed {
-		p.closedMutex.Unlock()
+		return fmt.Errorf("producer is closed")
+	}
+	return nil
+}
+
+// Close closes the broker connection.
+func (p *Producer) Close() error {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if p.closed {
 		return nil
 	}
 	p.closed = true
-	p.closedMutex.Unlock()
-
-	p.cancel()
-	p.batchTicker.Stop()
-	p.wg.Wait()
-
-	if p.connection != nil {
-		p.connection.Close()
-	}
-
-	close(p.messageChan)
-	close(p.resultsChan)
-
-	return nil
-}
-
-// Flush waits for all pending messages to be sent
-func (p *Producer) Flush(timeoutMs int64) error {
-	ctx, cancel := context.WithTimeout(context.Background(),
-		time.Duration(timeoutMs)*time.Millisecond)
-	defer cancel()
-
-	// Create a sentinel message to know when we've processed all previous messages
-	sentinel := &Message{Key: []byte("__sentinel__")}
-
-	if _, err := p.Produce(ctx, sentinel); err != nil {
-		return err
-	}
-
-	return nil
+	return p.connection.Close()
 }

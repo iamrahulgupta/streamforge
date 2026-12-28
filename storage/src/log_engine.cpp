@@ -1,9 +1,12 @@
 #include "log_engine.h"
 #include "segment.h"
+#include <algorithm>
 #include <iostream>
 #include <filesystem>
 #include <chrono>
 #include <cstring>
+#include <charconv>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -33,10 +36,11 @@ int LogEngine::init() {
                     segment_id,
                     entry.path().string()
                 );
-                if (segment->init() == 0) {
-                    segments_[entry.path().stem()] = segment;
-                    next_segment_id_ = std::max(next_segment_id_, segment_id + 1);
+                if (segment->init() != 0) {
+                    return -1;
                 }
+                segments_[entry.path().stem()] = segment;
+                next_segment_id_ = std::max(next_segment_id_, segment_id + 1);
             }
         }
         
@@ -56,6 +60,12 @@ int LogEngine::write(const std::string& key, const uint8_t* value, size_t value_
     }
     
     try {
+        const uint64_t record_size = 24 + key.size() + value_len;
+        if (record_size > config_.segment_size) {
+            std::cerr << "Entry exceeds configured segment size" << std::endl;
+            return -1;
+        }
+
         // Get or create active segment
         std::string active_key = std::to_string(next_segment_id_);
         auto it = segments_.find(active_key);
@@ -74,7 +84,7 @@ int LogEngine::write(const std::string& key, const uint8_t* value, size_t value_
         }
         
         // Check if segment is full
-        if (segment->is_full(config_.segment_size)) {
+        if (segment->size() + record_size > config_.segment_size) {
             next_segment_id_++;
             return write(key, value, value_len);
         }
@@ -94,8 +104,16 @@ int LogEngine::read(const std::string& key, uint8_t** value, size_t* value_len) 
     }
     
     try {
-        // Search all segments for the key
-        for (auto& [seg_key, segment] : segments_) {
+        std::vector<std::shared_ptr<Segment>> ordered_segments;
+        ordered_segments.reserve(segments_.size());
+        for (const auto& [seg_key, segment] : segments_) {
+            ordered_segments.push_back(segment);
+        }
+        std::sort(ordered_segments.begin(), ordered_segments.end(),
+            [](const auto& left, const auto& right) {
+                return left->id() > right->id();
+            });
+        for (const auto& segment : ordered_segments) {
             if (segment->read(key, value, value_len) == 0) {
                 return 0;
             }
@@ -106,6 +124,23 @@ int LogEngine::read(const std::string& key, uint8_t** value, size_t* value_len) 
         std::cerr << "Error reading from log: " << e.what() << std::endl;
         return -1;
     }
+}
+
+int LogEngine::next_offset(const std::string& prefix, uint64_t* next_offset) const {
+    if (!initialized_ || next_offset == nullptr) {
+        return -1;
+    }
+
+    uint64_t maximum = 0;
+    bool found = false;
+    for (const auto& [segment_key, segment] : segments_) {
+        const auto result = segment->next_offset(prefix, &maximum, &found);
+        if (result != 0) {
+            return result;
+        }
+    }
+    *next_offset = found ? maximum + 1 : 0;
+    return 0;
 }
 
 int LogEngine::delete_entry(const std::string& key) {

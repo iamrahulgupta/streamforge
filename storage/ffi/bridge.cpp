@@ -62,13 +62,11 @@ int32_t cpp_storage_read(
         std::cerr << "Invalid arguments to cpp_storage_read" << std::endl;
         return -1;
     }
-    
     try {
         LogEngine* engine = static_cast<LogEngine*>(handle);
         int result = engine->read(std::string(key), value, value_len);
         
         if (result == 0 && *value) {
-            // Rust will manage the memory with the pointer we return
             return 0;
         }
         
@@ -77,6 +75,27 @@ int32_t cpp_storage_read(
         std::cerr << "Error reading from storage: " << e.what() << std::endl;
         return -1;
     }
+}
+
+int32_t cpp_storage_next_offset(
+    LogEngineHandle handle,
+    const char* prefix,
+    uint64_t* next_offset
+) {
+    if (!handle || !prefix || !next_offset) {
+        return -1;
+    }
+    try {
+        auto* engine = static_cast<LogEngine*>(handle);
+        return engine->next_offset(std::string(prefix), next_offset);
+    } catch (const std::exception& e) {
+        std::cerr << "Error finding next storage offset: " << e.what() << std::endl;
+        return -1;
+    }
+}
+
+void cpp_storage_free(uint8_t* value) {
+    delete[] value;
 }
 
 int32_t cpp_storage_sync(LogEngineHandle handle) {
