@@ -11,6 +11,7 @@ pub mod replication;
 pub mod storage;
 
 use network::NetworkManager;
+use streamforge_broker::Config;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -22,23 +23,12 @@ async fn main() -> Result<()> {
 
     // Load configuration from environment variables
     eprintln!("[STARTUP] Loading configuration from environment variables");
+    let config = Config::from_env()?;
+    eprintln!("[STARTUP] BROKER_ID={}", config.broker_id);
+    eprintln!("[STARTUP] LISTEN_ADDR={}", config.listen_addr);
+    eprintln!("[STARTUP] PORT={}", config.port);
 
-    let broker_id: u32 = std::env::var("BROKER_ID")
-        .unwrap_or_else(|_| "1".to_string())
-        .parse()?;
-    eprintln!("[STARTUP] BROKER_ID={}", broker_id);
-
-    let listen_addr: String =
-        std::env::var("LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0".to_string());
-    eprintln!("[STARTUP] LISTEN_ADDR={}", listen_addr);
-
-    let port: u16 = std::env::var("PORT")
-        .unwrap_or_else(|_| "9092".to_string())
-        .parse()?;
-    let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_string());
-    eprintln!("[STARTUP] PORT={}", port);
-
-    let addr_str = format!("{}:{}", listen_addr, port);
+    let addr_str = format!("{}:{}", config.listen_addr, config.port);
     eprintln!("[STARTUP] Parsing address: {}", addr_str);
 
     let addr: SocketAddr = match addr_str.parse() {
@@ -52,22 +42,25 @@ async fn main() -> Result<()> {
         }
     };
 
-    eprintln!("[STARTUP] Creating NetworkManager for broker {}", broker_id);
-    info!("Initializing broker {} on {}", broker_id, addr);
+    eprintln!(
+        "[STARTUP] Creating NetworkManager for broker {}",
+        config.broker_id
+    );
+    info!("Initializing broker {} on {}", config.broker_id, addr);
 
     // Initialize broker components
-    let mut network_mgr = NetworkManager::new(broker_id);
+    let mut network_mgr = NetworkManager::new(config.broker_id);
     eprintln!("[STARTUP] NetworkManager created");
 
     // Start network server
     eprintln!("[STARTUP] Starting broker server on {}...", addr);
-    if let Err(e) = network_mgr.server.start(addr, &data_dir).await {
+    if let Err(e) = network_mgr.server.start(addr, &config.data_dir).await {
         eprintln!("[STARTUP] Failed to start broker server: {}", e);
         return Err(anyhow::anyhow!("Failed to start broker server: {}", e));
     }
 
     eprintln!("[STARTUP] Broker server started successfully");
-    info!("Broker {} is running on {}", broker_id, addr);
+    info!("Broker {} is running on {}", config.broker_id, addr);
 
     eprintln!("[STARTUP] Entering main event loop...");
     // Keep the broker running - accept and handle connections
